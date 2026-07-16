@@ -42,10 +42,11 @@ B12X_MOE="${SGLANG_ENABLE_B12X_MOE:-1}"
 # corrupts decode output even with calibrated per-rank/per-layer scales on this
 # build. Keep BF16/auto as the correctness default.
 KV_DTYPE="${KV_DTYPE:-auto}"
-# BF16 leaves graph/runtime headroom at 0.82. Experimental fp8_e4m3 can allocate
-# at 0.93 (0.96 OOMs during graph capture), but is not suitable for serving.
+# BF16 at 0.91 is the highest serving-safe setting tested: it survives 128K
+# eager prefill plus decode after all DFlash graphs. 0.92 boots but OOMs under
+# that workload. Experimental fp8_e4m3 can allocate at 0.93 but corrupts output.
 if [ -z "${MEM_FRAC:-}" ]; then
-  if [ "$KV_DTYPE" = fp8_e4m3 ]; then MEM_FRAC=0.93; else MEM_FRAC=0.82; fi
+  if [ "$KV_DTYPE" = fp8_e4m3 ]; then MEM_FRAC=0.93; else MEM_FRAC=0.91; fi
 fi
 CONTEXT_LENGTH="${CONTEXT_LENGTH:-1048576}"
 SPEC="${SPEC:-dflash}"         # dflash | mtp | off

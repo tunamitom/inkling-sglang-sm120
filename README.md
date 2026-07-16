@@ -63,13 +63,13 @@ curl localhost:8001/v1/chat/completions -H 'Content-Type: application/json' \
 
 - `--attention-backend triton` — the only working Inkling attention on sm120 (`fa4`'s rel-bias kernel asserts SM9x/10x-only; the generic `flashinfer` backend is rejected by the model).
 - **Prefill CUDA graphs OFF** (eager prefill): SGLang's breakable prefill-graph replay silently corrupts image/audio embedding placement (text is fine — enable `PREFILL_GRAPH=on` only for text-only benchmarking). Decode/DFlash graphs stay on.
-- bf16 KV (`auto`): this is the verified production setting. At `MEM_FRAC=0.82`, the balanced resident pools hold 94,848 tokens per component while the advertised model context remains 1,048,576 tokens; requests beyond resident capacity are retracted rather than silently changing the context limit.
-- `--swa-full-tokens-ratio 1.0` — found while benchmarking: the recipe's `0.10` unbalances SGLang's hybrid KV pools (521k-token full pool but only a 52k SWA pool), which **hard-caps every sequence near 52k tokens** while most full-attention capacity sits idle. `1.0` balances the pools (~95k tokens each at mem-fraction 0.82; raise `MEM_FRAC` for longer contexts).
+- bf16 KV (`auto`): this is the verified production setting. At `MEM_FRAC=0.91`, the balanced resident pools hold **237,696 tokens per component** while the advertised model context remains 1,048,576 tokens; requests beyond resident capacity are retracted rather than silently changing the context limit. This setting leaves about 2.95 GiB/GPU after all target+DFlash graphs and passed 128K eager prefill plus 8K sustained decode. `0.92` allocates 253,568 tokens and boots, but OOMs under that same serving stress, so it is not the default.
+- `--swa-full-tokens-ratio 1.0` — found while benchmarking: the recipe's `0.10` unbalances SGLang's hybrid KV pools (521k-token full pool but only a 52k SWA pool), which **hard-caps every sequence near 52k tokens** while most full-attention capacity sits idle. `1.0` balances both pools at 237,696 tokens with the validated 0.91 memory fraction.
 - PCIe boxes: `--disable-custom-all-reduce` + NCCL P2P (no symm-mem).
 
 ### FP8 KV-cache investigation
 
-Native Triton `fp8_e4m3` KV was tested because it raises the balanced resident pool from **94,848 to 553,088 tokens** (5.83×) at `MEM_FRAC=0.93`. It is **not correct for Inkling on this build**:
+Native Triton `fp8_e4m3` KV was tested because it raises the balanced resident pool from **237,696 to 553,088 tokens** (2.33×) at `MEM_FRAC=0.93`. It is **not correct for Inkling on this build**:
 
 - The checkpoint explicitly declares `kv_cache_quant_algo: none`; it contains no KV calibration. SGLang's fallback scale `1.0` clips late-layer values (BF16 instrumentation observed V absolute maxima up to 1,712 versus E4M3's finite maximum of 448).
 - We calibrated all 66 layers independently on all 8 TP ranks from a BF16 forward pass, using E4M3 scales from `max(abs(K), abs(V)) / 400` (observed scale range 0.0284375–4.28). All 528 scales loaded and the 553,088-token service started normally.

@@ -84,9 +84,9 @@ services:
       - --enable-multimodal
       - --reasoning-parser=inkling
       - --tool-call-parser=inkling
-      - --mem-fraction-static=0.82            # graph/workspace headroom on 96GB cards; raise for bigger KV pools
+      - --mem-fraction-static=0.91            # max validated BF16 pool; 0.92 OOMs under 128K-prefill stress
       - --max-running-requests=32
-      # 1.0 balances SGLang's hybrid full/SWA KV pools (~95k tokens each at 0.82).
+      # 1.0 balances SGLang's hybrid full/SWA KV pools (237,696 tokens each at 0.91).
       # The recipe's 0.10 gives 521k full / 52k SWA and hard-caps EVERY sequence
       # near 52k tokens while most full-attention capacity sits unused.
       - --swa-full-tokens-ratio=1.0
