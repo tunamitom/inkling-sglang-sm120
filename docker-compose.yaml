@@ -83,9 +83,12 @@ services:
       - --enable-multimodal
       - --reasoning-parser=inkling
       - --tool-call-parser=inkling
-      - --mem-fraction-static=0.82            # ~522k-token KV pool + graph/workspace headroom on 96GB cards
+      - --mem-fraction-static=0.82            # graph/workspace headroom on 96GB cards; raise for bigger KV pools
       - --max-running-requests=32
-      - --swa-full-tokens-ratio=0.10
+      # 1.0 balances SGLang's hybrid full/SWA KV pools (~95k tokens each at 0.82).
+      # The recipe's 0.10 gives 521k full / 52k SWA and hard-caps EVERY sequence
+      # near 52k tokens while most full-attention capacity sits unused.
+      - --swa-full-tokens-ratio=1.0
       - --mamba-full-memory-ratio=0.10
       - --chunked-prefill-size=8192
       - --cuda-graph-max-bs-decode=8          # B12x: bs1-6 static, 7-8 dynamic-graph, >8 eager-dynamic

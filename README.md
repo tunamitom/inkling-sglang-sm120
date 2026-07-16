@@ -64,6 +64,7 @@ curl localhost:8001/v1/chat/completions -H 'Content-Type: application/json' \
 - `--attention-backend triton` — the only working Inkling attention on sm120 (`fa4`'s rel-bias kernel asserts SM9x/10x-only; the generic `flashinfer` backend is rejected by the model).
 - **Prefill CUDA graphs OFF** (eager prefill): SGLang's breakable prefill-graph replay silently corrupts image/audio embedding placement (text is fine — enable `PREFILL_GRAPH=on` only for text-only benchmarking). Decode/DFlash graphs stay on.
 - bf16 KV (`auto`): Inkling's 5:1 SWA-512/global hybrid makes KV tiny (~45KB/token → 1M ctx ≈ 45GB pool-wide); the recipe's mxfp8 KV is unnecessary.
+- `--swa-full-tokens-ratio 1.0` — found while benchmarking: the recipe's `0.10` unbalances SGLang's hybrid KV pools (521k-token full pool but only a 52k SWA pool), which **hard-caps every sequence near 52k tokens** while most full-attention capacity sits idle. `1.0` balances the pools (~95k tokens each at mem-fraction 0.82; raise `MEM_FRAC` for longer contexts).
 - PCIe boxes: `--disable-custom-all-reduce` + NCCL P2P (no symm-mem).
 
 **Do not retry**: stock `flashinfer_cutlass` MoE execution (wrong numerics), `flashinfer_cutedsl` (sm100-only wrapper), forcing B12x static past 640 routed rows, `fa4` attention.

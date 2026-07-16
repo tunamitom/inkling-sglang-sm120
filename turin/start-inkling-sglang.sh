@@ -47,6 +47,7 @@ SPEC="${SPEC:-dflash}"         # dflash | mtp | off
 # image/audio embedding placement. Keep eager prefill as the correctness default;
 # PREFILL_GRAPH=on remains an explicit text-only benchmarking lever.
 PREFILL_GRAPH="${PREFILL_GRAPH:-off}" # off | on
+SWA_RATIO="${SWA_RATIO:-1.0}"         # hybrid KV balance; 0.10 hard-caps every sequence near 52k tokens
 DECODE_GRAPH_MAX=32
 
 attn_args=()
@@ -139,7 +140,7 @@ exec docker run ${DETACH:+-d} --name "$name" --network host --ipc host \
     --reasoning-parser inkling --tool-call-parser inkling \
     --mem-fraction-static "$MEM_FRAC" \
     --max-running-requests 32 \
-    --swa-full-tokens-ratio 0.10 \
+    --swa-full-tokens-ratio "$SWA_RATIO" \
     --mamba-full-memory-ratio 0.10 \
     --chunked-prefill-size 8192 \
     --cuda-graph-max-bs-decode "$DECODE_GRAPH_MAX" \
