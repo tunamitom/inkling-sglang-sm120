@@ -70,9 +70,10 @@ services:
       - --host=0.0.0.0
       - --port=8001
       - --tp=8
+      - --context-length=1048576
       - --trust-remote-code
       - --quantization=modelopt_fp4
-      - --kv-cache-dtype=auto                 # bf16; KV is cheap on this arch
+      - --kv-cache-dtype=auto                 # verified BF16 path; fp8_e4m3 corrupts decode (see README)
       - --attention-backend=triton            # the ONLY working Inkling attention on sm120
       - --fp4-gemm-backend=auto               # -> flashinfer_cutlass dense path (correct on sm120)
       - --moe-runner-backend=flashinfer_cutlass  # weight prep; B12x overlay dispatches the corrected kernels

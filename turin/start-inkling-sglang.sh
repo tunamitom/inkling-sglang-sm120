@@ -37,11 +37,17 @@ FP4_GEMM="${FP4_GEMM:-auto}"       # auto -> flashinfer_cutlass on sm120; A/B: f
 # Explicit fallback: SGLANG_ENABLE_B12X_MOE=0 MOE_RUNNER=marlin.
 MOE_RUNNER="${MOE_RUNNER:-flashinfer_cutlass}"
 B12X_MOE="${SGLANG_ENABLE_B12X_MOE:-1}"
-KV_DTYPE="${KV_DTYPE:-auto}"   # bf16. mxfp8 = recipe value — A/B accept_len before adopting.
-# 0.85 OOM'd at CUDA-graph capture (4GB alloc, 1.78 free — graphs + DFlash aux-capture
-# buffers live OUTSIDE the mem-fraction budget). 0.82 = weights 71 + ~9GB KV pool,
-# leaving ~9GB for graphs/activations. Raise carefully with the prefill-graph list in mind.
-MEM_FRAC="${MEM_FRAC:-0.82}"
+# Inkling's mxfp8 path is FA4 block-scaled and incompatible with the required
+# Triton attention backend. Native fp8_e4m3 allocates a much larger pool, but
+# corrupts decode output even with calibrated per-rank/per-layer scales on this
+# build. Keep BF16/auto as the correctness default.
+KV_DTYPE="${KV_DTYPE:-auto}"
+# BF16 leaves graph/runtime headroom at 0.82. Experimental fp8_e4m3 can allocate
+# at 0.93 (0.96 OOMs during graph capture), but is not suitable for serving.
+if [ -z "${MEM_FRAC:-}" ]; then
+  if [ "$KV_DTYPE" = fp8_e4m3 ]; then MEM_FRAC=0.93; else MEM_FRAC=0.82; fi
+fi
+CONTEXT_LENGTH="${CONTEXT_LENGTH:-1048576}"
 SPEC="${SPEC:-dflash}"         # dflash | mtp | off
 # Breakable prefill graphs currently replay text embeddings but silently lose/corrupt
 # image/audio embedding placement. Keep eager prefill as the correctness default;
@@ -97,6 +103,24 @@ if [ "$B12X_MOE" = 1 ]; then
   )
 fi
 
+# Decode-graph controls are useful for isolating cache/backend failures. FP8's
+# bs1 graph faults, so its diagnostic mode captures bs2..8 and pads lone work.
+DECODE_GRAPH="${DECODE_GRAPH:-on}" # on | off
+DECODE_GRAPH_BS="${DECODE_GRAPH_BS:-}"
+if [ -z "$DECODE_GRAPH_BS" ] && [ "$KV_DTYPE" = fp8_e4m3 ] && [ "$DECODE_GRAPH_MAX" = 8 ]; then
+  DECODE_GRAPH_BS="2 3 4 5 6 7 8"
+fi
+decode_graph_args=(--cuda-graph-max-bs-decode "$DECODE_GRAPH_MAX")
+case "$DECODE_GRAPH" in
+  on)
+    if [ -n "$DECODE_GRAPH_BS" ]; then
+      read -r -a decode_graph_bs <<< "$DECODE_GRAPH_BS"
+      decode_graph_args+=(--cuda-graph-bs-decode "${decode_graph_bs[@]}")
+    fi ;;
+  off) decode_graph_args=(--cuda-graph-backend-decode disabled) ;;
+  *) echo "DECODE_GRAPH must be on|off" >&2; exit 1 ;;
+esac
+
 mkdir -p "$JIT_CACHE"
 docker rm -f "$name" 2>/dev/null || true
 
@@ -126,6 +150,7 @@ exec docker run ${DETACH:+-d} --name "$name" --network host --ipc host \
     --served-model-name turin \
     --host 0.0.0.0 --port "$port" \
     --tp 8 \
+    --context-length "$CONTEXT_LENGTH" \
     --trust-remote-code \
     --quantization modelopt_fp4 \
     --kv-cache-dtype "$KV_DTYPE" \
@@ -143,7 +168,7 @@ exec docker run ${DETACH:+-d} --name "$name" --network host --ipc host \
     --swa-full-tokens-ratio "$SWA_RATIO" \
     --mamba-full-memory-ratio 0.10 \
     --chunked-prefill-size 8192 \
-    --cuda-graph-max-bs-decode "$DECODE_GRAPH_MAX" \
+    "${decode_graph_args[@]}" \
     "${prefill_graph_args[@]}" \
     --watchdog-timeout 900 \
     --weight-loader-prefetch-checkpoints --weight-loader-prefetch-num-threads 8 \
