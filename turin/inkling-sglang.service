@@ -1,0 +1,16 @@
+[Unit]
+Description=Inkling-NVFP4 + DFlash - SGLang TP8 (port 8001 alias "turin", official inkling-cu13 image)
+After=docker.service network-online.target nvidia-oc.service
+Requires=docker.service
+Wants=network-online.target
+Conflicts=mimo-vllm.service glm-vllm.service mimo-v25-pro-dflash.service
+
+[Service]
+Type=simple
+Restart=no
+TimeoutStartSec=1800
+ExecStart=/bin/bash /opt/models/inkling-service/start-inkling-sglang.sh
+ExecStop=/usr/bin/docker stop inkling-sglang
+
+[Install]
+WantedBy=multi-user.target

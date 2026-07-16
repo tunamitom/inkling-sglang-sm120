@@ -1,0 +1,104 @@
+# Inkling-NVFP4 + DFlash on 8x RTX PRO 6000 Blackwell (sm120) — SGLang serving.
+# Mirrors the validated production config exactly (served-model-name is "inkling"
+# here instead of our internal alias). See README.md for what each fix does.
+#
+#   models layout (MODEL_DIR, default ./models/inkling):
+#     ./models/inkling/            <- thinkingmachines/Inkling-NVFP4 (~552 GiB)
+#     ./models/inkling/dflash/     <- modal-labs/Inkling-NVFP4-DFlash (~6.5 GiB)
+#
+#   docker compose up -d
+#   curl localhost:8001/health
+#
+# Fallback if the B12x MoE path misbehaves on your box:
+#   SGLANG_ENABLE_B12X_MOE=0 and change --moe-runner-backend to marlin.
+
+services:
+  inkling:
+    image: ghcr.io/tunamitom/inkling-sglang:cu13-20260716-ffmpeg
+    container_name: inkling-sglang
+    network_mode: host
+    ipc: host
+    init: true
+    shm_size: 32g
+    restart: unless-stopped
+    ulimits:
+      memlock: -1
+      stack: 67108864
+      nofile:
+        soft: 1048576
+        hard: 1048576
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 8
+              capabilities: [gpu]
+    environment:
+      # Fixes/behavior
+      SGLANG_ENABLE_B12X_MOE: "1"          # corrected sm120 B12x fused-MoE kernels (0 = stock path; pair with marlin)
+      SGLANG_ENABLE_UNIFIED_RADIX_TREE: "1"
+      HF_HUB_OFFLINE: "1"
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_DEVICE_MAX_CONNECTIONS: "32"
+      # NCCL settings for a PCIe (non-NVLink) box; harmless elsewhere
+      NCCL_IB_DISABLE: "1"
+      NCCL_P2P_DISABLE: "0"
+      NCCL_P2P_LEVEL: SYS
+      NCCL_SHM_DISABLE: "0"
+      NCCL_MIN_NCHANNELS: "8"
+      NCCL_PROTO: LL,LL128,Simple
+    volumes:
+      - ${MODEL_DIR:-./models/inkling}:/model:ro
+      - ${JIT_CACHE:-inkling-jit-cache}:/root/.cache
+      # --- SGLang source overlays (sm120 + DFlash fixes; see README) ---
+      - ./overlays/inkling.py:/sgl-workspace/sglang/python/sglang/srt/models/inkling.py:ro
+      - ./overlays/inkling_common_moe.py:/sgl-workspace/sglang/python/sglang/srt/models/inkling_common/moe.py:ro
+      - ./overlays/inkling_moe.py:/sgl-workspace/sglang/python/sglang/srt/layers/moe/moe_runner/triton_utils/inkling_moe.py:ro
+      - ./overlays/helion-configs:/sgl-workspace/sglang/python/sglang/srt/layers/moe/moe_runner/triton_utils/configs:ro
+      - ./overlays/logits_processor.py:/sgl-workspace/sglang/python/sglang/srt/layers/logits_processor.py:ro
+      - ./overlays/modelopt_quant.py:/sgl-workspace/sglang/python/sglang/srt/layers/quantization/modelopt_quant.py:ro
+      # --- corrected FlashInfer B12x sm120 MoE kernels ---
+      - ./flashinfer-b12x-sm120/cute_dsl:/usr/local/lib/python3.12/dist-packages/flashinfer/fused_moe/cute_dsl:ro
+      - ./flashinfer-b12x-sm120/fp4_common.py:/usr/local/lib/python3.12/dist-packages/flashinfer/cute_dsl/fp4_common.py:ro
+    command:
+      - sglang
+      - serve
+      - --model-path=/model
+      - --served-model-name=inkling
+      - --host=0.0.0.0
+      - --port=8001
+      - --tp=8
+      - --trust-remote-code
+      - --quantization=modelopt_fp4
+      - --kv-cache-dtype=auto                 # bf16; KV is cheap on this arch
+      - --attention-backend=triton            # the ONLY working Inkling attention on sm120
+      - --fp4-gemm-backend=auto               # -> flashinfer_cutlass dense path (correct on sm120)
+      - --moe-runner-backend=flashinfer_cutlass  # weight prep; B12x overlay dispatches the corrected kernels
+      - --disable-custom-all-reduce           # PCIe box: NCCL-P2P is the correct+fast path
+      - --page-size=128
+      - --mamba-radix-cache-strategy=extra_buffer
+      - --enable-scattered-sconv
+      - --enable-multimodal
+      - --reasoning-parser=inkling
+      - --tool-call-parser=inkling
+      - --mem-fraction-static=0.82            # ~522k-token KV pool + graph/workspace headroom on 96GB cards
+      - --max-running-requests=32
+      - --swa-full-tokens-ratio=0.10
+      - --mamba-full-memory-ratio=0.10
+      - --chunked-prefill-size=8192
+      - --cuda-graph-max-bs-decode=8          # B12x: bs1-6 static, 7-8 dynamic-graph, >8 eager-dynamic
+      - --disable-prefill-cuda-graph          # REQUIRED for image/audio correctness (breakable replay corrupts MM embeds)
+      - --watchdog-timeout=900
+      - --weight-loader-prefetch-checkpoints
+      - --weight-loader-prefetch-num-threads=8
+      # --- DFlash speculative decoding ---
+      - --speculative-algorithm=DFLASH
+      - --speculative-draft-model-path=/model/dflash
+      - --speculative-dflash-block-size=16
+      - --speculative-draft-model-quantization=fp8
+      - --speculative-draft-window-size=4096
+
+volumes:
+  inkling-jit-cache:
